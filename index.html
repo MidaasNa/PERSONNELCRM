@@ -334,7 +334,8 @@ tr.overdue-row td{border-color:#ffcdd2}
 /* =====================================================================
    CONFIG
    ===================================================================== */
-const API_URL = 'https://script.google.com/macros/s/AKfycbxKhTlTJ0ollppOO-LCr0StDDSZiFpCiZJ17NfGatB_lWB1Z_w8-fJI-3wY1GFwS_9_dg/exec';
+const API_URL = 'https://script.google.com/macros/s/AKfycbwYPrjm-D-Rx-kw6w5acPR9FKPqritVgl_Vyd1vK8GfD4CHPEfP1QrZ9wZMhDgMhB_IEg/exec';
+const AUTO_REFRESH_MS = 60000; // 60s — Apps Script cold-start costs ~1-2s per call;
                                 // polling every 15s was hitting it 4x/min unnecessarily.
 
 const STATUS_FLOW = ['Pending','Waiting for Client Response','Confirmed'];
@@ -442,24 +443,40 @@ function setSyncStatus(state, msg){
 
 async function apiGet(params){
   if (!API_URL || API_URL === 'PASTE_YOUR_WEB_APP_URL_HERE') {
-    throw new Error('API_URL is not set. Paste your Apps Script Web App URL near the top of the <script> section.');
+    throw new Error('API_URL is not set.');
   }
   const qs = params ? ('?' + new URLSearchParams(params).toString()) : '';
-  const res = await fetch(API_URL + qs, { method:'GET' });
-  if (!res.ok) throw new Error('GET failed: ' + res.status);
-  const json = await res.json();
+  const res = await fetch(API_URL + qs, {
+    method: 'GET',
+    redirect: 'follow'
+  });
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); }
+  catch(e) {
+    console.error('Non-JSON response from Apps Script:', text.slice(0, 300));
+    throw new Error('Apps Script returned non-JSON. Check deployment settings: Execute as = Me, Who has access = Anyone.');
+  }
   if (json.error) throw new Error(json.error);
   return json;
 }
 
 async function apiPost(payload){
-  const res = await fetch(API_URL, {
-    method:'POST',
-    headers:{'Content-Type':'text/plain;charset=utf-8'},
-    body:JSON.stringify(payload)
+  if (!API_URL || API_URL === 'PASTE_YOUR_WEB_APP_URL_HERE') {
+    throw new Error('API_URL is not set.');
+  }
+  const qs = '?payload=' + encodeURIComponent(JSON.stringify(payload));
+  const res = await fetch(API_URL + qs, {
+    method: 'GET',
+    redirect: 'follow'
   });
-  if (!res.ok) throw new Error('POST failed: ' + res.status);
-  const json = await res.json();
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); }
+  catch(e) {
+    console.error('Non-JSON response from Apps Script:', text.slice(0, 300));
+    throw new Error('Apps Script returned non-JSON. Check deployment settings.');
+  }
   if (json.error) throw new Error(json.error);
   return json;
 }
@@ -467,7 +484,7 @@ async function apiPost(payload){
 async function refreshFromSheet(showSpinner){
   if (isSyncing || !currentUser) return;
   isSyncing = true;
-  if (showSpinner) setSyncStatus('syncing', '⏳ Syncing…');
+  if (showSpinner) setSyncStatus('syncing', '⏳ Connecting…');
   try{
     const json = await apiGet({ action:'records' });
     data = json.records || [];
@@ -476,7 +493,8 @@ async function refreshFromSheet(showSpinner){
     render();
   }catch(err){
     console.error('Sync error:', err);
-    setSyncStatus('error', '🔴 Sync failed — check connection');
+    // Show the actual error so it's visible — helps diagnose deployment issues
+    setSyncStatus('error', '🔴 ' + (err.message || 'Sync failed'));
   }finally{
     isSyncing = false;
   }
